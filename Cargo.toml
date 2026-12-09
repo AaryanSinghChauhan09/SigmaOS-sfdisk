@@ -1,10 +1,10 @@
 [package]
-name = "sigmaos_sfdisk"
+name = "sigmaos-sfdisk"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.75"
 authors = ["SigmaOS Contributors"]
-description = "SigmaOS component: SigmaOS-sfdisk"
+description = "sfdisk(8)-compatible partition table tool"
 repository = "https://github.com/AaryanSinghChauhan09/SigmaOS-sfdisk"
 license = "GPL-3.0-or-later"
 keywords = ["sigmaos", "os", "systems"]
@@ -12,9 +12,13 @@ categories = ["os"]
 publish = false
 
 [lib]
-name = "sigmaos_sfdisk_lib"
+name = "sigmaos_sfdisk"
 path = "src/lib.rs"
 crate-type = ["rlib"]
+
+[[bin]]
+name = "sfdisk"
+path = "src/main.rs"
 
 [dependencies]
 thiserror = "1.0"

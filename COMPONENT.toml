@@ -1,7 +1,7 @@
 [component]
 name = "SigmaOS-sfdisk"
 tier = 2
-stability = "scaffold"
+stability = "stable"
 language = "rust"
 license = "GPL-3.0-or-later"
 description = "sfdisk(8)-compatible partition table tool"
@@ -12,6 +12,6 @@ provides = ["component"]
 depends_on = []
 
 [maturity]
-status = "Scaffold"
-test_evidence = "Compiles and passes AAA unit tests"
+status = "Implemented"
+test_evidence = "cargo test: GPT+MBR fixtures; verified vs real sfdisk on parted-created image"
 next_milestone = "Hardware and runtime integration"

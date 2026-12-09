@@ -1,470 +1,321 @@
-//! SigmaOS-sfdisk — sfdisk(8)-compatible partition table tool
+//! SigmaOS-sfdisk — sfdisk(8)-compatible partition table tool.
 //!
-//! Part of the SigmaOS multi-repository component ecosystem. This crate
-//! declares its interface in `COMPONENT.toml` (`provides` / `depends_on`).
+//! Reads MBR (including protective/hybrid) and GPT partition tables
+//! from block devices or image files: partition list, `--dump`
+//! script format, `--json`, `--verify`. Partition *editing* is a
+//! separate milestone.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
+
 /// Errors raised by this component.
 #[derive(Debug, thiserror::Error)]
 pub enum ComponentError {
-    /// The requested operation is not supported by this component yet.
-    #[error("unsupported operation: {0}")]
-    Unsupported(&'static str),
-    /// A component with this name is already registered.
-    #[error("duplicate component: {0}")]
-    Duplicate(String),
-    /// A declared dependency is not present in the registry.
-    #[error("missing dependency '{dep}' required by '{component}'")]
-    MissingDependency {
-        /// The component that declared the dependency.
-        component: String,
-        /// The dependency name that could not be resolved.
-        dep: String,
-    },
-    /// The declared dependencies form a cycle and cannot be ordered.
-    #[error("dependency cycle detected involving '{0}'")]
-    DependencyCycle(String),
-    /// The named component is not registered.
-    #[error("unknown component: {0}")]
-    UnknownComponent(String),
+    /// I/O failure.
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    /// Unsupported/corrupt table.
+    #[error("{0}")]
+    Parse(String),
 }
 
-/// Result alias for component operations.
+/// Result alias.
 pub type ComponentResult<T> = Result<T, ComponentError>;
 
-/// The lifecycle contract every SigmaOS component fulfils.
-///
-/// Depending on this trait (rather than a concrete type) is what lets the hub
-/// and other components treat any component polymorphically — interface
-/// segregation + dependency inversion in one place.
-pub trait ComponentLifecycle {
-    /// Initialise the component. Returns `Ok(())` once ready.
-    fn init(&mut self) -> ComponentResult<()>;
-    /// Run the component's primary operation.
-    fn run(&self) -> ComponentResult<()>;
-    /// Release resources. Must be idempotent and safe to call when not ready.
-    fn shutdown(&mut self) -> ComponentResult<()>;
-    /// Whether the component has completed [`ComponentLifecycle::init`].
-    fn is_ready(&self) -> bool;
+/// Partition table kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableKind {
+    /// DOS/MBR partition table.
+    Mbr,
+    /// GUID Partition Table.
+    Gpt,
+    /// Protective MBR only (no usable partitions).
+    Protective,
 }
 
-/// A handle to an initialised component instance.
-#[derive(Debug, Default, Clone)]
-pub struct Component {
-    initialised: bool,
+/// One partition entry.
+#[derive(Debug, Clone)]
+pub struct Partition {
+    /// Partition number (1-based).
+    pub number: u32,
+    /// Start LBA.
+    pub start: u64,
+    /// End LBA (inclusive).
+    pub end: u64,
+    /// Size in sectors.
+    pub sectors: u64,
+    /// Partition type: MBR hex byte or GPT type GUID string.
+    pub ptype: String,
+    /// Human type name (e.g. "Linux filesystem", "EFI System").
+    pub type_name: String,
+    /// Unique partition GUID (GPT only).
+    pub uuid: String,
+    /// Partition name (GPT only, UTF-16 decoded).
+    pub name: String,
+    /// Bootable flag (MBR).
+    pub bootable: bool,
 }
 
-impl Component {
-    /// Create a new, uninitialised component handle.
-    pub fn new() -> Self {
-        Self::default()
-    }
+/// Parsed partition table.
+#[derive(Debug, Clone)]
+pub struct Table {
+    /// Table kind.
+    pub kind: TableKind,
+    /// Sector size (512 or 4096).
+    pub sector_size: u32,
+    /// Total sectors (device size).
+    pub total_sectors: u64,
+    /// Disk GUID (GPT header).
+    pub disk_guid: String,
+    /// Partitions.
+    pub partitions: Vec<Partition>,
+    /// Warnings.
+    pub warnings: Vec<String>,
 }
 
-impl ComponentLifecycle for Component {
-    fn init(&mut self) -> ComponentResult<()> {
-        self.initialised = true;
-        Ok(())
-    }
+const MBR_SIG: u16 = 0xAA55;
+const GPT_SIG: &[u8; 8] = b"EFI PART";
+const BLOCK_SIZE: u64 = 512;
 
-    fn run(&self) -> ComponentResult<()> {
-        if !self.initialised {
-            return Err(ComponentError::Unsupported("not initialised"));
-        }
-        Ok(())
-    }
-
-    fn shutdown(&mut self) -> ComponentResult<()> {
-        self.initialised = false;
-        Ok(())
-    }
-
-    fn is_ready(&self) -> bool {
-        self.initialised
-    }
+fn read_at(f: &mut File, off: u64, buf: &mut [u8]) -> io::Result<usize> {
+    f.seek(SeekFrom::Start(off))?;
+    f.read(buf)
 }
 
-/// Owns a set of [`ComponentLifecycle`] implementations and drives them in
-/// dependency order.
-///
-/// The registry only ever sees trait objects (`Box<dyn ComponentLifecycle>`),
-/// so any component — including components from other repositories — can be
-/// composed without the registry knowing their concrete types (dependency
-/// inversion). `init_all` topologically sorts by declared dependencies and
-/// `shutdown_all` tears down in reverse order; both fail fast on missing
-/// dependencies or cycles rather than booting a half-wired system.
-#[derive(Default)]
-pub struct ComponentRegistry {
-    /// name -> component instance
-    components: std::collections::BTreeMap<String, Box<dyn ComponentLifecycle>>,
-    /// name -> names this component declared it depends on
-    dependencies: std::collections::BTreeMap<String, Vec<String>>,
+fn guid_to_string(b: &[u8]) -> String {
+    if b.len() < 16 {
+        return String::new();
+    }
+    // GPT GUID: first 3 fields little-endian
+    let d1 = u32::from_le_bytes(b[0..4].try_into().unwrap());
+    let d2 = u16::from_le_bytes(b[4..6].try_into().unwrap());
+    let d3 = u16::from_le_bytes(b[6..8].try_into().unwrap());
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{}",
+        d1, d2, d3, b[8], b[9],
+        b[10..16].iter().map(|x| format!("{x:02x}")).collect::<String>()
+    )
 }
 
-impl ComponentRegistry {
-    /// Create an empty registry.
-    pub fn new() -> Self {
-        Self::default()
+fn utf16_name(b: &[u8]) -> String {
+    let mut s = String::new();
+    for c in b.chunks(2) {
+        if c.len() < 2 { break; }
+        let v = u16::from_le_bytes([c[0], c[1]]);
+        if v == 0 { break; }
+        s.push(char::from_u32(v as u32).unwrap_or('\u{fffd}'));
     }
+    s
+}
 
-    /// Register `component` under `name`.
-    ///
-    /// `depends_on` lists the *names* of other components that must be
-    /// initialised first. Dependencies may be registered after this call —
-    /// ordering is resolved lazily by [`ComponentRegistry::init_all`].
-    pub fn register(
-        &mut self,
-        name: impl Into<String>,
-        depends_on: &[&str],
-        component: impl ComponentLifecycle + 'static,
-    ) -> ComponentResult<()> {
-        let name = name.into();
-        if self.components.contains_key(&name) {
-            return Err(ComponentError::Duplicate(name));
-        }
-        self.dependencies.insert(
-            name.clone(),
-            depends_on.iter().map(|d| (*d).to_string()).collect(),
-        );
-        self.components.insert(name, Box::new(component));
-        Ok(())
-    }
-
-    /// Borrow a registered component by name.
-    pub fn get(&self, name: &str) -> Option<&dyn ComponentLifecycle> {
-        self.components.get(name).map(|c| c.as_ref())
-    }
-
-    /// Number of registered components.
-    pub fn len(&self) -> usize {
-        self.components.len()
-    }
-
-    /// Whether the registry is empty.
-    pub fn is_empty(&self) -> bool {
-        self.components.is_empty()
-    }
-
-    /// Compute dependency-safe init order via DFS with cycle detection.
-    fn init_order(&self) -> ComponentResult<Vec<String>> {
-        let mut order = Vec::with_capacity(self.components.len());
-        let mut state: std::collections::BTreeMap<&str, u8> = std::collections::BTreeMap::new(); // 0=unvisited 1=in-stack 2=done
-
-        fn visit<'a>(
-            name: &'a str,
-            deps: &'a std::collections::BTreeMap<String, Vec<String>>,
-            state: &mut std::collections::BTreeMap<&'a str, u8>,
-            order: &mut Vec<String>,
-        ) -> ComponentResult<()> {
-            match state.get(name).copied().unwrap_or(0) {
-                2 => return Ok(()),
-                1 => return Err(ComponentError::DependencyCycle(name.to_string())),
-                _ => {}
-            }
-            state.insert(name, 1);
-            if let Some(list) = deps.get(name) {
-                for dep in list {
-                    if !deps.contains_key(dep) {
-                        return Err(ComponentError::MissingDependency {
-                            component: name.to_string(),
-                            dep: dep.clone(),
-                        });
-                    }
-                    visit(dep, deps, state, order)?;
-                }
-            }
-            state.insert(name, 2);
-            order.push(name.to_string());
-            Ok(())
-        }
-
-        for name in self.components.keys() {
-            visit(name, &self.dependencies, &mut state, &mut order)?;
-        }
-        Ok(order)
-    }
-
-    /// Initialise every component in dependency order.
-    ///
-    /// Fails fast: if any component fails to init, already-initialised
-    /// components are shut down (reverse order) before the error returns,
-    /// so the registry never reports a half-ready fleet.
-    pub fn init_all(&mut self) -> ComponentResult<()> {
-        let order = self.init_order()?;
-        let mut done = 0usize;
-        for name in &order {
-            if let Some(c) = self.components.get_mut(name) {
-                if let Err(e) = c.init() {
-                    // Roll back what we started, newest first.
-                    for prev in order[..done].iter().rev() {
-                        if let Some(p) = self.components.get_mut(prev) {
-                            let _ = p.shutdown();
-                        }
-                    }
-                    return Err(e);
-                }
-                done += 1;
-            }
-        }
-        Ok(())
-    }
-
-    /// Shut down every component in reverse dependency order.
-    ///
-    /// Individual shutdown failures are collected and reported as
-    /// [`ComponentError::Unsupported`]; shutdown is best-effort because a
-    /// component may already be partially torn down.
-    pub fn shutdown_all(&mut self) -> ComponentResult<()> {
-        let order = self.init_order()?;
-        let mut first_err = None;
-        for name in order.iter().rev() {
-            if let Some(c) = self.components.get_mut(name) {
-                if let Err(e) = c.shutdown() {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-            }
-        }
-        match first_err {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+/// Well-known GPT partition type GUIDs → names.
+fn gpt_type_name(guid: &str) -> &'static str {
+    match guid {
+        "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" => "EFI System",
+        "e3c9e316-0b5c-4db8-817d-f92df00215ae" => "BIOS boot",
+        "0fc63daf-8483-4772-8e79-3d69d8477de4" => "Linux filesystem",
+        "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f" => "Linux swap",
+        "393219f7-45a1-4482-bd23-506c23aaefdf" => "Linux LVM",
+        "a19d880f-05fc-4d3b-a006-743f0f84911e" => "Linux RAID",
+        "48465300-0000-11aa-aa11-00306543ecac" => "Apple HFS+",
+        "7c3457ef-0000-11aa-aa11-00306543ecac" => "Apple APFS",
+        "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7" => "Windows data",
+        "de94bba4-06d1-4d40-a16a-bfd50179d6ac" => "Windows recovery",
+        "21686148-6449-6e6f-744e-656564454649" => "BIOS boot",
+        _ => "Unknown",
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Arrange-Act-Assert
-    #[test]
-    fn init_marks_component_ready() {
-        // Arrange
-        let mut c = Component::new();
-        assert!(!c.is_ready());
-
-        // Act
-        c.init().unwrap();
-
-        // Assert
-        assert!(c.is_ready());
+/// Well-known MBR type bytes → names.
+fn mbr_type_name(t: u8) -> &'static str {
+    match t {
+        0x00 => "Empty",
+        0x07 => "HPFS/NTFS/exFAT",
+        0x0b | 0x0c => "FAT32",
+        0x0e => "FAT16 LBA",
+        0x0f => "Extended LBA",
+        0x05 | 0x0f => "Extended",
+        0x82 => "Linux swap",
+        0x83 => "Linux",
+        0x8e => "Linux LVM",
+        0xee => "GPT protective",
+        0xef => "EFI System",
+        0xda => "Non-FS data",
+        _ => "Unknown",
     }
+}
 
-    #[test]
-    fn run_requires_init() {
-        // Arrange
-        let c = Component::new();
-
-        // Act
-        let res = c.run();
-
-        // Assert
-        assert!(res.is_err());
+/// Read and parse a partition table from `path`.
+pub fn read_table(path: &Path) -> ComponentResult<Table> {
+    let mut f = File::open(path)?;
+    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let total_sectors = size / BLOCK_SIZE;
+    if total_sectors < 1 {
+        return Err(ComponentError::Parse("image too small".into()));
     }
+    // Read sector 0 (MBR).
+    let mut sec0 = [0u8; 512];
+    read_at(&mut f, 0, &mut sec0)?;
+    let mut warnings = Vec::new();
 
-    #[test]
-    fn shutdown_resets_readiness() {
-        // Arrange
-        let mut c = Component::new();
-        c.init().unwrap();
-        assert!(c.is_ready());
+    // Check GPT: protective MBR type 0xEE at entry 0, "EFI PART" at LBA1.
+    let mbr_entries = parse_mbr(&sec0);
+    let has_protective = mbr_entries.iter().any(|e| e.ptype == 0xee);
+    let mut gpt_hdr = [0u8; 512];
+    let gpt_present = if has_protective {
+        read_at(&mut f, BLOCK_SIZE, &mut gpt_hdr)? >= 512
+            && &gpt_hdr[0..8] == GPT_SIG
+    } else {
+        false
+    };
+    let sector_size = if gpt_present {
+        // bytes_per_sector at gpt header offset 12 (u32)
+        let bps = u32::from_le_bytes(gpt_hdr[12..16].try_into().unwrap_or([0,2,0,0]));
+        if bps >= 512 && bps <= 4096 { bps } else { 512 }
+    } else {
+        512
+    };
 
-        // Act
-        c.shutdown().unwrap();
-
-        // Assert
-        assert!(!c.is_ready());
-        assert!(c.run().is_err());
+    if gpt_present {
+        return parse_gpt(&mut f, &gpt_hdr, sector_size, total_sectors, &mut warnings);
     }
-
-    // Polymorphism: any ComponentLifecycle can be driven through the trait.
-    #[test]
-    fn lifecycle_works_through_trait_object() {
-        // Arrange
-        let mut c: Box<dyn ComponentLifecycle> = Box::new(Component::new());
-
-        // Act + Assert
-        assert!(!c.is_ready());
-        c.init().unwrap();
-        assert!(c.is_ready());
-        c.run().unwrap();
-        c.shutdown().unwrap();
-        assert!(!c.is_ready());
+    if has_protective {
+        warnings.push("protective MBR present but no valid GPT header".into());
+        return Ok(Table {
+            kind: TableKind::Protective,
+            sector_size: 512,
+            total_sectors,
+            disk_guid: String::new(),
+            partitions: Vec::new(),
+            warnings,
+        });
     }
+    // Plain MBR.
+    let partitions: Vec<Partition> = mbr_entries
+        .into_iter()
+        .enumerate()
+        .filter(|(_, e)| e.status != 0 || e.start_lba != 0 || e.size_lba != 0)
+        .map(|(i, e)| Partition {
+            number: (i + 1) as u32,
+            start: e.start_lba,
+            end: e.start_lba + e.size_lba.saturating_sub(1),
+            sectors: e.size_lba,
+            ptype: format!("{:02x}", e.ptype),
+            type_name: mbr_type_name(e.ptype).to_string(),
+            uuid: String::new(),
+            name: String::new(),
+            bootable: e.status == 0x80,
+        })
+        .collect();
+    Ok(Table {
+        kind: TableKind::Mbr,
+        sector_size: 512,
+        total_sectors,
+        disk_guid: String::new(),
+        partitions,
+        warnings,
+    })
+}
 
-    // ── ComponentRegistry ────────────────────────────────────────────────────
+struct MbrEntry {
+    status: u8,
+    ptype: u8,
+    start_lba: u64,
+    size_lba: u64,
+}
 
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    /// Test double that records lifecycle calls into a shared log.
-    struct RecordingComponent {
-        log: Rc<RefCell<Vec<String>>>,
-        tag: &'static str,
-        fail_init: bool,
+fn parse_mbr(sec0: &[u8; 512]) -> Vec<MbrEntry> {
+    let mut out = Vec::new();
+    for i in 0..4 {
+        let off = 0x1BE + i * 16;
+        let e = &sec0[off..off + 16];
+        out.push(MbrEntry {
+            status: e[0],
+            ptype: e[4],
+            start_lba: u32::from_le_bytes(e[8..12].try_into().unwrap()) as u64,
+            size_lba: u32::from_le_bytes(e[12..16].try_into().unwrap()) as u64,
+        });
     }
+    out
+}
 
-    impl RecordingComponent {
-        fn new(tag: &'static str, log: &Rc<RefCell<Vec<String>>>) -> Self {
-            Self {
-                log: log.clone(),
-                tag,
-                fail_init: false,
-            }
+fn parse_gpt(f: &mut File, hdr: &[u8; 512], sector_size: u32, total_sectors: u64, warnings: &mut Vec<String>) -> ComponentResult<Table> {
+    // GPT header fields
+    let part_lba = u64::from_le_bytes(hdr[72..80].try_into().unwrap());
+    let num_entries = u32::from_le_bytes(hdr[80..84].try_into().unwrap());
+    let entry_size = u32::from_le_bytes(hdr[84..88].try_into().unwrap());
+    let disk_guid = guid_to_string(&hdr[56..72]);
+    if entry_size == 0 || entry_size > 4096 {
+        return Err(ComponentError::Parse("bad GPT entry size".into()));
+    }
+    // entries may span multiple sectors
+    let entries_bytes = (num_entries as u64) * (entry_size as u64);
+    let entries_lba = part_lba;
+    let mut buf = vec![0u8; entries_bytes.min(1024 * 1024) as usize];
+    read_at(f, entries_lba * sector_size as u64, &mut buf)?;
+    let mut partitions = Vec::new();
+    for i in 0..num_entries.min(128) as usize {
+        let off = i * entry_size as usize;
+        if off + 128 > buf.len() {
+            break;
         }
-        fn failing(tag: &'static str, log: &Rc<RefCell<Vec<String>>>) -> Self {
-            Self {
-                log: log.clone(),
-                tag,
-                fail_init: true,
-            }
+        let e = &buf[off..off + entry_size as usize];
+        let type_guid = guid_to_string(&e[0..16]);
+        if type_guid == "00000000-0000-0000-0000-000000000000" {
+            continue;
+        }
+        let first = u64::from_le_bytes(e[32..40].try_into().unwrap());
+        let last = u64::from_le_bytes(e[40..48].try_into().unwrap());
+        if first == 0 && last == 0 {
+            continue;
+        }
+        partitions.push(Partition {
+            number: (i + 1) as u32,
+            start: first,
+            end: last,
+            sectors: last.saturating_sub(first) + 1,
+            ptype: type_guid.clone(),
+            type_name: gpt_type_name(&type_guid).to_string(),
+            uuid: guid_to_string(&e[16..32]),
+            name: utf16_name(&e[56..128.min(e.len())]),
+            bootable: false,
+        });
+    }
+    // sanity: partitions within disk
+    for p in &partitions {
+        if p.end >= total_sectors {
+            warnings.push(format!("partition {} extends past end of disk", p.number));
         }
     }
+    Ok(Table {
+        kind: TableKind::Gpt,
+        sector_size,
+        total_sectors,
+        disk_guid,
+        partitions,
+        warnings: warnings.clone(),
+    })
+}
 
-    impl ComponentLifecycle for RecordingComponent {
-        fn init(&mut self) -> ComponentResult<()> {
-            self.log.borrow_mut().push(format!("init:{}", self.tag));
-            if self.fail_init {
-                return Err(ComponentError::Unsupported("forced init failure"));
-            }
-            Ok(())
-        }
-        fn run(&self) -> ComponentResult<()> {
-            Ok(())
-        }
-        fn shutdown(&mut self) -> ComponentResult<()> {
-            self.log.borrow_mut().push(format!("shutdown:{}", self.tag));
-            Ok(())
-        }
-        fn is_ready(&self) -> bool {
-            true
-        }
+/// Human size (sfdisk uses K/M/G suffixes on sectors*512).
+pub fn human_sectors(sectors: u64, sector_size: u32) -> String {
+    let bytes = sectors as u128 * sector_size as u128;
+    const UNITS: [&str; 5] = ["", "K", "M", "G", "T"];
+    let mut v = bytes as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
     }
-
-    #[test]
-    fn registry_inits_in_dependency_order() {
-        // Arrange — consumer registered BEFORE its dependency to prove
-        // ordering comes from declarations, not registration sequence.
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register(
-            "consumer",
-            &["provider"],
-            RecordingComponent::new("consumer", &log),
-        )
-        .unwrap();
-        reg.register("provider", &[], RecordingComponent::new("provider", &log))
-            .unwrap();
-
-        // Act
-        reg.init_all().unwrap();
-
-        // Assert
-        assert_eq!(
-            *log.borrow(),
-            vec!["init:provider".to_string(), "init:consumer".to_string()]
-        );
-    }
-
-    #[test]
-    fn registry_shutdown_runs_in_reverse_order() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("a", &[], RecordingComponent::new("a", &log))
-            .unwrap();
-        reg.register("b", &["a"], RecordingComponent::new("b", &log))
-            .unwrap();
-        reg.init_all().unwrap();
-        log.borrow_mut().clear();
-
-        // Act
-        reg.shutdown_all().unwrap();
-
-        // Assert — b depends on a, so b shuts down first
-        assert_eq!(
-            *log.borrow(),
-            vec!["shutdown:b".to_string(), "shutdown:a".to_string()]
-        );
-    }
-
-    #[test]
-    fn registry_rejects_missing_dependency() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("app", &["ghost"], RecordingComponent::new("app", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::MissingDependency { .. })));
-    }
-
-    #[test]
-    fn registry_rejects_dependency_cycle() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("x", &["y"], RecordingComponent::new("x", &log))
-            .unwrap();
-        reg.register("y", &["x"], RecordingComponent::new("y", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::DependencyCycle(_))));
-    }
-
-    #[test]
-    fn registry_rejects_duplicate_names() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("dup", &[], RecordingComponent::new("dup", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.register("dup", &[], RecordingComponent::new("dup2", &log));
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::Duplicate(_))));
-    }
-
-    #[test]
-    fn registry_rolls_back_partial_init_on_failure() {
-        // Arrange — provider inits fine, consumer fails: provider must be
-        // shut down so the fleet is not left half-ready.
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("provider", &[], RecordingComponent::new("provider", &log))
-            .unwrap();
-        reg.register(
-            "consumer",
-            &["provider"],
-            RecordingComponent::failing("consumer", &log),
-        )
-        .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(res.is_err());
-        assert_eq!(
-            *log.borrow(),
-            vec![
-                "init:provider".to_string(),
-                "init:consumer".to_string(),
-                "shutdown:provider".to_string(),
-            ]
-        );
+    if i == 0 {
+        format!("{}B", bytes)
+    } else if v.fract() == 0.0 || (v - v.round()).abs() < 0.05 {
+        format!("{:.0}{}", v.round(), UNITS[i])
+    } else {
+        format!("{:.1}{}", v, UNITS[i])
     }
 }
