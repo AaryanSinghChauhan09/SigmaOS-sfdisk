@@ -149,7 +149,7 @@ fn mbr_type_name(t: u8) -> &'static str {
         0x0b | 0x0c => "FAT32",
         0x0e => "FAT16 LBA",
         0x0f => "Extended LBA",
-        0x05 | 0x0f => "Extended",
+        0x05 => "Extended",
         0x82 => "Linux swap",
         0x83 => "Linux",
         0x8e => "Linux LVM",
@@ -172,6 +172,10 @@ pub fn read_table(path: &Path) -> ComponentResult<Table> {
     let mut sec0 = [0u8; 512];
     read_at(&mut f, 0, &mut sec0)?;
     let mut warnings = Vec::new();
+    let mbr_sig = u16::from_le_bytes(sec0[510..512].try_into().unwrap());
+    if mbr_sig != MBR_SIG {
+        warnings.push("sector 0 does not have an MBR signature".to_string());
+    }
 
     // Check GPT: protective MBR type 0xEE at entry 0, "EFI PART" at LBA1.
     let mbr_entries = parse_mbr(&sec0);
@@ -185,7 +189,7 @@ pub fn read_table(path: &Path) -> ComponentResult<Table> {
     let sector_size = if gpt_present {
         // bytes_per_sector at gpt header offset 12 (u32)
         let bps = u32::from_le_bytes(gpt_hdr[12..16].try_into().unwrap_or([0, 2, 0, 0]));
-        if bps >= 512 && bps <= 4096 {
+        if (512..=4096).contains(&bps) {
             bps
         } else {
             512

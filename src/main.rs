@@ -25,12 +25,11 @@ Options:
 fn main() -> ExitCode {
     let mut dump = false;
     let mut json = false;
-    let mut list = false;
     let mut verify = false;
     let mut quiet = false;
     let mut device: Option<String> = None;
-    let mut args = env::args().skip(1);
-    while let Some(a) = args.next() {
+    let args = env::args().skip(1);
+    for a in args {
         match a.as_str() {
             "-h" | "--help" => {
                 print!("{USAGE}");
@@ -42,7 +41,7 @@ fn main() -> ExitCode {
             }
             "-d" | "--dump" | "-s" | "--script" => dump = true,
             "--json" | "-J" => json = true,
-            "-l" | "--list" => list = true,
+            "-l" | "--list" => {}
             "-V" | "--verify" => verify = true,
             "-q" | "--quiet" => quiet = true,
             "-v" | "--verbose" => {}

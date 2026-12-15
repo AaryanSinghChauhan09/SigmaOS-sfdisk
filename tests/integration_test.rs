@@ -88,7 +88,7 @@ fn reads_gpt_table() {
     assert_eq!(part.sectors, 100352);
     assert_eq!(part.type_name, "Linux filesystem");
     assert_eq!(part.name, "primary");
-    assert!(part.uuid.starts_with("454003f2") == false); // uuid field zero in fixture
+    assert!(!part.uuid.starts_with("454003f2")); // uuid field zero in fixture
     fs::remove_file(&p).unwrap();
 }
 
