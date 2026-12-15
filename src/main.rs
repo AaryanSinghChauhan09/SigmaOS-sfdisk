@@ -32,8 +32,14 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "-h" | "--help" => { print!("{USAGE}"); return ExitCode::SUCCESS; }
-            "--version" => { println!("sfdisk 0.1.0 (SigmaOS)"); return ExitCode::SUCCESS; }
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "--version" => {
+                println!("sfdisk 0.1.0 (SigmaOS)");
+                return ExitCode::SUCCESS;
+            }
             "-d" | "--dump" | "-s" | "--script" => dump = true,
             "--json" | "-J" => json = true,
             "-l" | "--list" => list = true,
@@ -41,7 +47,10 @@ fn main() -> ExitCode {
             "-q" | "--quiet" => quiet = true,
             "-v" | "--verbose" => {}
             "-n" | "--no-act" => {}
-            _ if a.starts_with('-') => { eprintln!("sfdisk: invalid option: {a}"); return ExitCode::from(1); }
+            _ if a.starts_with('-') => {
+                eprintln!("sfdisk: invalid option: {a}");
+                return ExitCode::from(1);
+            }
             _ => device = Some(a),
         }
     }
@@ -54,7 +63,10 @@ fn main() -> ExitCode {
     };
     let table = match read_table(&dev) {
         Ok(t) => t,
-        Err(e) => { eprintln!("sfdisk: {e}"); return ExitCode::from(1); }
+        Err(e) => {
+            eprintln!("sfdisk: {e}");
+            return ExitCode::from(1);
+        }
     };
     if !quiet {
         for w in &table.warnings {
@@ -75,7 +87,9 @@ fn main() -> ExitCode {
         out.push_str(&table.sector_size.to_string());
         out.push_str(",\"partitions\":[");
         for (i, p) in table.partitions.iter().enumerate() {
-            if i > 0 { out.push(','); }
+            if i > 0 {
+                out.push(',');
+            }
             out.push_str(&format!(
                 "{{\"node\":\"/dev/{}{}\",\"start\":{},\"size\":{},\"type\":\"{}\",\"uuid\":\"{}\"}}",
                 dev.file_name().unwrap().to_string_lossy(), p.number,
@@ -98,7 +112,10 @@ fn main() -> ExitCode {
         println!("sector-size: {}", table.sector_size);
         let base = dev.file_name().unwrap().to_string_lossy().to_string();
         for p in &table.partitions {
-            print!("{}{} : start={:>12}, size={:>12}, type=", base, p.number, p.start, p.sectors);
+            print!(
+                "{}{} : start={:>12}, size={:>12}, type=",
+                base, p.number, p.start, p.sectors
+            );
             print!("{}", p.ptype.to_uppercase());
             if !p.uuid.is_empty() {
                 print!(", uuid={}", p.uuid.to_uppercase());
@@ -118,20 +135,33 @@ fn main() -> ExitCode {
         for w in pairwise(&sorted) {
             let (a, b) = w;
             if b.start <= a.end {
-                eprintln!("{}: partition {} overlaps partition {}", dev.display(), b.number, a.number);
+                eprintln!(
+                    "{}: partition {} overlaps partition {}",
+                    dev.display(),
+                    b.number,
+                    a.number
+                );
                 problems += 1;
             }
         }
         for p in &table.partitions {
             if p.end >= table.total_sectors {
-                eprintln!("{}: partition {} extends past end of device", dev.display(), p.number);
+                eprintln!(
+                    "{}: partition {} extends past end of device",
+                    dev.display(),
+                    p.number
+                );
                 problems += 1;
             }
         }
         if problems == 0 {
             println!("{}: partition table OK", dev.display());
         }
-        return if problems == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) };
+        return if problems == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        };
     }
     // default: list (sfdisk -l style)
     println!("Disklabel type: {kind_str}");
@@ -144,7 +174,12 @@ fn main() -> ExitCode {
         let node = format!("{}{}", dev.display(), p.number);
         println!(
             "{:<18} {:>8} {:>9} {:>8} {:>5} {}",
-            node, p.start, p.end, p.sectors, human_sectors(p.sectors, table.sector_size), p.type_name
+            node,
+            p.start,
+            p.end,
+            p.sectors,
+            human_sectors(p.sectors, table.sector_size),
+            p.type_name
         );
     }
     ExitCode::SUCCESS

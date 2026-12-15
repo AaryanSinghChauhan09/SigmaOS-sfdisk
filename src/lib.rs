@@ -96,17 +96,28 @@ fn guid_to_string(b: &[u8]) -> String {
     let d3 = u16::from_le_bytes(b[6..8].try_into().unwrap());
     format!(
         "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{}",
-        d1, d2, d3, b[8], b[9],
-        b[10..16].iter().map(|x| format!("{x:02x}")).collect::<String>()
+        d1,
+        d2,
+        d3,
+        b[8],
+        b[9],
+        b[10..16]
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect::<String>()
     )
 }
 
 fn utf16_name(b: &[u8]) -> String {
     let mut s = String::new();
     for c in b.chunks(2) {
-        if c.len() < 2 { break; }
+        if c.len() < 2 {
+            break;
+        }
         let v = u16::from_le_bytes([c[0], c[1]]);
-        if v == 0 { break; }
+        if v == 0 {
+            break;
+        }
         s.push(char::from_u32(v as u32).unwrap_or('\u{fffd}'));
     }
     s
@@ -167,15 +178,18 @@ pub fn read_table(path: &Path) -> ComponentResult<Table> {
     let has_protective = mbr_entries.iter().any(|e| e.ptype == 0xee);
     let mut gpt_hdr = [0u8; 512];
     let gpt_present = if has_protective {
-        read_at(&mut f, BLOCK_SIZE, &mut gpt_hdr)? >= 512
-            && &gpt_hdr[0..8] == GPT_SIG
+        read_at(&mut f, BLOCK_SIZE, &mut gpt_hdr)? >= 512 && &gpt_hdr[0..8] == GPT_SIG
     } else {
         false
     };
     let sector_size = if gpt_present {
         // bytes_per_sector at gpt header offset 12 (u32)
-        let bps = u32::from_le_bytes(gpt_hdr[12..16].try_into().unwrap_or([0,2,0,0]));
-        if bps >= 512 && bps <= 4096 { bps } else { 512 }
+        let bps = u32::from_le_bytes(gpt_hdr[12..16].try_into().unwrap_or([0, 2, 0, 0]));
+        if bps >= 512 && bps <= 4096 {
+            bps
+        } else {
+            512
+        }
     } else {
         512
     };
@@ -243,7 +257,13 @@ fn parse_mbr(sec0: &[u8; 512]) -> Vec<MbrEntry> {
     out
 }
 
-fn parse_gpt(f: &mut File, hdr: &[u8; 512], sector_size: u32, total_sectors: u64, warnings: &mut Vec<String>) -> ComponentResult<Table> {
+fn parse_gpt(
+    f: &mut File,
+    hdr: &[u8; 512],
+    sector_size: u32,
+    total_sectors: u64,
+    warnings: &mut Vec<String>,
+) -> ComponentResult<Table> {
     // GPT header fields
     let part_lba = u64::from_le_bytes(hdr[72..80].try_into().unwrap());
     let num_entries = u32::from_le_bytes(hdr[80..84].try_into().unwrap());
