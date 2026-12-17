@@ -19,3 +19,7 @@ cargo fmt --check
 - NO DEMO & NO STUB — real working code only.
 - Partition *editing* is intentionally out of scope for now; this
   tool reads, dumps, verifies, and reports only.
+
+## Repository Skill
+
+- Read `.agents/skills/sigmaos-sfdisk-maintenance/SKILL.md` before changing code, tests, manifests, or documentation.
