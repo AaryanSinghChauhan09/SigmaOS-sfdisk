@@ -1,6 +1,6 @@
 ---
 name: sigmaos-sfdisk-maintenance
-description: Maintain SigmaOS-sfdisk (system): sfdisk(8)-compatible partition table tool
+description: "Maintain SigmaOS-sfdisk (system): sfdisk(8)-compatible partition table tool"
 ---
 
 # SigmaOS-sfdisk Maintenance & Parity Skill
