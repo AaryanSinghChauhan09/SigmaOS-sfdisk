@@ -8,7 +8,7 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-sfdisk
 - **Description:** sfdisk(8)-compatible partition table tool
-- **Implementation:** Rust crate — 2 source file(s), ~534 LOC
+- **Implementation:** Rust — 3 source file(s), ~647 LOC + 1 shell script(s), ~4 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 2
 - **Last commit:** docs: sync AGENTS.md skills and add missing wiki Home.md (2026-12-20)
