@@ -8,7 +8,7 @@ description = "sfdisk(8)-compatible partition table tool"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sfdisk", "sigmaos-sfdisk"]
 depends_on = []
 
 [maturity]
