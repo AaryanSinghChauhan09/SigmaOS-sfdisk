@@ -6,7 +6,7 @@ sfdisk(8)-compatible partition table tool
 
 SigmaOS-sfdisk is a SigmaOS component. **Language:** rust · **Tier:** 2 · **Stability:** stable
 
-**Provides:** `component`
+**Provides:** `sfdisk`, `sigmaos-sfdisk`
 
 **Depends on:** (none)
 
