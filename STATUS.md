@@ -15,7 +15,7 @@
 
 ## Contract
 
-- Provides:  component
+- Provides:  `sfdisk`, `sigmaos-sfdisk`
 - Depends on:  
 - Interconnect hook: `tools-sigmaos.sh`
 
