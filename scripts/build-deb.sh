@@ -89,7 +89,7 @@ Section: utils
 Priority: optional
 Depends: libc6
 Description: sfdisk(8)-compatible partition table tool
- sfdisk(8)-compatible partition table tool
+ SigmaOS component: sfdisk(8)-compatible partition table tool
 CTL
 
 PKG_DESC="$(sed -n 's/^Description: //p' "${STAGE}/DEBIAN/control" | head -1)"
