@@ -1,6 +1,7 @@
 ## SigmaOS-sfdisk
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-sfdisk — Development Plan
 - [sfdisk_Wiki](sfdisk_Wiki.md) — SigmaOS-sfdisk Component Wiki
 
 ## Fleet
