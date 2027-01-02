@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! sfdisk — partition table tool.
 
 use sigmaos_sfdisk::{human_sectors, read_table, TableKind};
